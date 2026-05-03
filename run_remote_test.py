@@ -67,7 +67,7 @@ def run_command(ssh, command, sudo=False):
 
 def main():
     print("=" * 80)
-    print("Logrotate Scanner 远程测试脚本")
+    print("Logrotate Scanner 远程测试脚本 (改进版)")
     print("=" * 80)
     
     # 加载环境变量
@@ -111,12 +111,21 @@ def main():
         print("步骤2: 创建测试环境")
         print("-" * 80)
         
-        # 创建远程工作目录
-        remote_dir = "/tmp/logrotate_test"
-        print(f"创建远程工作目录: {remote_dir}")
-        run_command(ssh, f"rm -rf {remote_dir}")
-        run_command(ssh, f"mkdir -p {remote_dir}")
-        print("✓ 目录创建成功")
+        # 创建远程目录结构：
+        # /tmp/logrotate_test/          <- 存放扫描器脚本（不会被扫描）
+        # /tmp/logrotate_test/configs/    <- 存放测试配置文件（会被扫描）
+        
+        remote_script_dir = "/tmp/logrotate_test"
+        remote_config_dir = "/tmp/logrotate_test/configs"
+        
+        print(f"创建远程脚本目录: {remote_script_dir}")
+        run_command(ssh, f"rm -rf {remote_script_dir}")
+        run_command(ssh, f"mkdir -p {remote_script_dir}")
+        print("✓ 脚本目录创建成功")
+        
+        print(f"创建远程配置目录: {remote_config_dir}")
+        run_command(ssh, f"mkdir -p {remote_config_dir}")
+        print("✓ 配置目录创建成功")
         
         # 创建测试用的日志文件（用于权限测试）
         test_log_file = "/var/log/test_no_perm.log"
@@ -151,29 +160,32 @@ def main():
             print(f"错误: 找不到测试配置文件: {local_config}")
             sys.exit(1)
         
-        print(f"上传 logrotate_scanner.py 到 {remote_dir}/")
-        scp.put(str(local_script), remote_dir)
-        print("✓ 上传成功")
+        # 上传扫描器脚本到脚本目录（不会被扫描）
+        print(f"上传 logrotate_scanner.py 到 {remote_script_dir}/")
+        scp.put(str(local_script), remote_script_dir)
+        print("✓ 上传成功（脚本目录，不会被扫描）")
         
-        print(f"上传 test_bad_config.conf 到 {remote_dir}/")
-        scp.put(str(local_config), remote_dir)
-        print("✓ 上传成功")
+        # 上传测试配置到专门的配置目录（会被扫描）
+        print(f"上传 test_bad_config.conf 到 {remote_config_dir}/")
+        scp.put(str(local_config), remote_config_dir)
+        print("✓ 上传成功（配置目录，会被扫描）")
         
         # 也将测试配置放到 /etc/logrotate.d/ 目录（需要sudo）
         print(f"复制测试配置到 /etc/logrotate.d/test_bad.conf")
-        run_command(ssh, f"sudo cp {remote_dir}/test_bad_config.conf /etc/logrotate.d/test_bad.conf")
+        run_command(ssh, f"sudo cp {remote_config_dir}/test_bad_config.conf /etc/logrotate.d/test_bad.conf")
         print("✓ 配置文件已放置到系统目录")
         
         print("\n" + "-" * 80)
         print("步骤4: 运行logrotate扫描器")
         print("-" * 80)
         
-        # 以普通用户运行（测试权限检测）
-        print("以普通用户运行扫描器（测试权限检测能力）...")
+        print("注意: 扫描器现在会自动跳过 .py, .sh 等脚本文件")
+        print(f"本次只扫描专门的配置目录: {remote_config_dir}")
         print()
         
-        # 运行扫描器，扫描 /etc/logrotate.d/ 和我们的测试目录
-        scan_cmd = f"cd {remote_dir} && python3 logrotate_scanner.py -d {remote_dir} -v"
+        # 运行扫描器，只扫描专门的配置目录
+        # 这样报告里应该只看到我们的测试配置，不会有扫描器自己
+        scan_cmd = f"cd {remote_script_dir} && python3 logrotate_scanner.py -d {remote_config_dir} -v"
         output, error, code = run_command(ssh, scan_cmd)
         
         print("=" * 80)
@@ -218,6 +230,14 @@ def main():
         else:
             print(f"✗ 未检测到权限问题: {permission_test_file}")
         
+        # 验证扫描器没有扫描到自己的脚本文件
+        # 检查输出中是否有 logrotate_scanner.py 相关的错误
+        if "logrotate_scanner.py" in output:
+            print(f"\n⚠ 警告: 扫描器输出中提到了 logrotate_scanner.py")
+            print("  这可能意味着脚本文件被错误地扫描了")
+        else:
+            print(f"\n✓ 验证通过: 扫描器没有扫描到自己的脚本文件")
+        
         # 统计结果
         print("\n" + "=" * 80)
         print("测试总结:")
@@ -252,8 +272,8 @@ def main():
         print("✓ 已删除")
         
         # 清理远程目录
-        print(f"清理远程目录: {remote_dir}")
-        run_command(ssh, f"rm -rf {remote_dir}")
+        print(f"清理远程目录: {remote_script_dir}")
+        run_command(ssh, f"rm -rf {remote_script_dir}")
         print("✓ 已清理")
         
         print("\n" + "=" * 80)
