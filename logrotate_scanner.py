@@ -160,6 +160,7 @@ class LogrotateScanner:
         result = {
             "has_error": False,
             "errors": [],
+            "warnings": [],
             "output": ""
         }
         
@@ -176,37 +177,117 @@ class LogrotateScanner:
             
             result["output"] = stdout + "\n" + stderr
             
-            # 检查错误信息
-            error_patterns = [
-                r"error:",
-                r"Error:",
-                r"unknown option",
-                r"unexpected",
-                r"syntax error"
+            # 定义应该忽略的模式（不是配置本身的语法错误）
+            ignore_patterns = [
+                # 状态文件权限问题（不是配置语法错误）
+                r"error opening state file.*Permission denied",
+                r"error opening state file.*assuming empty state",
+                # debug模式提示（只是提示信息，不是错误）
+                r"warning:.*logrotate in debug mode does nothing",
+                r"logrotate in debug mode does nothing",
             ]
             
-            for pattern in error_patterns:
+            # 定义真正的语法错误模式
+            real_error_patterns = [
+                r"unknown option",
+                r"syntax error",
+                r"unexpected",
+                r"keyword.*not properly separated",
+                r"missing.*before",
+                r"found.*where.*expected",
+                r"mismatched",
+                r"unterminated",
+                r"invalid.*option",
+                r"option.*requires.*argument",
+                r"too many arguments",
+            ]
+            
+            # 定义需要检查的配置相关警告
+            config_warning_patterns = [
+                r"stat of.*failed:.*No such file or directory",  # 路径不存在（配置问题）
+                r"does not exist",  # 文件不存在（配置问题）
+            ]
+            
+            # 1. 处理真正的语法错误
+            for pattern in real_error_patterns:
                 matches = re.finditer(pattern + r".*$", result["output"], re.MULTILINE | re.IGNORECASE)
                 for match in matches:
                     error_msg = match.group(0).strip()
-                    result["errors"].append(error_msg)
-                    result["has_error"] = True
+                    # 检查是否是应该忽略的错误
+                    should_ignore = False
+                    for ignore_pat in ignore_patterns:
+                        if re.search(ignore_pat, error_msg, re.IGNORECASE):
+                            should_ignore = True
+                            break
+                    if not should_ignore:
+                        result["errors"].append(error_msg)
+                        result["has_error"] = True
             
-            # 检查是否有警告
-            warning_patterns = [
-                r"warning:",
-                r"Warning:"
-            ]
-            
-            for pattern in warning_patterns:
+            # 2. 处理配置相关的警告（如路径不存在）
+            for pattern in config_warning_patterns:
                 matches = re.finditer(pattern + r".*$", result["output"], re.MULTILINE | re.IGNORECASE)
                 for match in matches:
                     warning_msg = match.group(0).strip()
-                    if "does not exist" in warning_msg:
+                    # 检查是否是应该忽略的信息
+                    should_ignore = False
+                    for ignore_pat in ignore_patterns:
+                        if re.search(ignore_pat, warning_msg, re.IGNORECASE):
+                            should_ignore = True
+                            break
+                    if not should_ignore:
+                        # 路径不存在等配置问题应该作为错误
                         result["errors"].append(warning_msg)
                         result["has_error"] = True
-                    else:
-                        result["errors"].append(warning_msg)
+            
+            # 3. 提取所有"error:"和"warning:"开头的行，但过滤掉应该忽略的
+            for line in result["output"].split("\n"):
+                line = line.strip()
+                if not line:
+                    continue
+                
+                # 检查是否应该忽略
+                should_ignore = False
+                for ignore_pat in ignore_patterns:
+                    if re.search(ignore_pat, line, re.IGNORECASE):
+                        should_ignore = True
+                        break
+                if should_ignore:
+                    continue
+                
+                # 检查是否已经被上面的模式捕获（避免重复）
+                already_added = False
+                for existing_error in result["errors"]:
+                    if line in existing_error or existing_error in line:
+                        already_added = True
+                        break
+                if already_added:
+                    continue
+                
+                # 检查是否是真正的错误行
+                is_error_line = False
+                lower_line = line.lower()
+                
+                # 错误行
+                if lower_line.startswith("error:"):
+                    # 再次检查是否是应该忽略的特定错误
+                    is_error_line = True
+                
+                # 警告行（但可能是配置相关的）
+                elif lower_line.startswith("warning:"):
+                    # 只有配置相关的警告才保留
+                    # 检查是否包含配置相关的关键词
+                    config_keywords = ["exist", "stat", "file", "path", "directory"]
+                    for kw in config_keywords:
+                        if kw in lower_line:
+                            is_error_line = True
+                            break
+                
+                if is_error_line:
+                    result["errors"].append(line)
+                    result["has_error"] = True
+            
+            # 去重
+            result["errors"] = list(dict.fromkeys(result["errors"]))
             
         except subprocess.TimeoutExpired:
             result["has_error"] = True
