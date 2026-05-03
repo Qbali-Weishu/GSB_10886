@@ -31,9 +31,63 @@ class LogrotateScanner:
         
         return self.results
 
+    def _is_likely_logrotate_config(self, filename: str) -> bool:
+        """
+        判断文件是否可能是logrotate配置文件
+        返回True表示应该处理，False表示应该跳过
+        """
+        # 跳过隐藏文件
+        if filename.startswith("."):
+            return False
+        
+        # 跳过备份文件
+        if filename.endswith("~") or filename.endswith(".rpmnew") or filename.endswith(".rpmsave"):
+            return False
+        
+        # 获取文件扩展名（包含点）
+        ext = Path(filename).suffix.lower()
+        
+        # 明确跳过的脚本文件扩展名
+        skip_extensions = {
+            ".py", ".pyc", ".pyo", ".pyd",  # Python
+            ".sh", ".bash", ".zsh", ".ksh", ".csh", ".fish",  # Shell
+            ".pl", ".pm",  # Perl
+            ".rb",  # Ruby
+            ".php",  # PHP
+            ".js", ".ts",  # JavaScript/TypeScript
+            ".jar", ".class",  # Java
+            ".exe", ".bat", ".cmd", ".com",  # Windows可执行
+            ".bin", ".elf",  # 二进制
+            ".so", ".dll", ".dylib",  # 库文件
+            ".a", ".la", ".o",  # 编译文件
+            ".zip", ".tar", ".gz", ".bz2", ".xz", ".7z", ".rar",  # 压缩包
+            ".log", ".txt", ".md", ".rst",  # 文档/日志
+            ".html", ".htm", ".css", ".xml", ".json",  # Web/数据
+            ".conf.d",  # 不是配置文件本身
+        }
+        
+        # 如果有明确需要跳过的扩展名
+        if ext in skip_extensions:
+            return False
+        
+        # 允许的情况：
+        # 1. 没有扩展名（如 /etc/logrotate.d/rsyslog）
+        # 2. .conf 扩展名
+        # 3. .logrotate 扩展名（有些系统用这个）
+        
+        allowed_extensions = {".conf", ".logrotate", ""}
+        
+        if ext in allowed_extensions:
+            return True
+        
+        # 对于其他扩展名，默认跳过
+        # 但允许没有扩展名的文件（因为logrotate配置通常没有扩展名）
+        return ext == ""
+
     def _find_all_config_files(self) -> List[str]:
         """查找所有logrotate配置文件"""
         config_files = []
+        skipped_files = []
         
         for directory in self.all_dirs:
             dir_path = Path(directory)
@@ -44,10 +98,15 @@ class LogrotateScanner:
             
             for root, dirs, files in os.walk(dir_path):
                 for file in files:
-                    # 排除备份文件、隐藏文件等
-                    if file.startswith(".") or file.endswith("~") or file.endswith(".rpmnew") or file.endswith(".rpmsave"):
-                        continue
-                    config_files.append(os.path.join(root, file))
+                    # 判断是否是logrotate配置文件
+                    if self._is_likely_logrotate_config(file):
+                        config_files.append(os.path.join(root, file))
+                    else:
+                        skipped_files.append(os.path.join(root, file))
+        
+        # 记录跳过的文件数量（用于调试）
+        if skipped_files:
+            pass  # 可以在这里添加日志
         
         return config_files
 
